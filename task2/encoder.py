@@ -3,7 +3,12 @@
 # 程序简介：把 PPM（P6 二进制）图片编码成 OKTI 文本格式。
 #           本版本使用 p（完整 RGB）、d（差值）、r/R（重复上一个像素）、
 #           i/I（颜色表索引）六种标记（i 与 I、r 与 R 各是一种写法的长短两版）。
-#           输出文件名固定为 output.okti。
+#           默认输出文件名 output.okti（每段编码占一行）；
+#           加 --compact 参数则输出 output_compact.okti（省略换行，即 A+ 要求的写法）。
+#
+# 用法：
+#   python encoder.py 图片.ppm               # 基础格式：每段编码一行
+#   python encoder.py 图片.ppm --compact     # A+ 格式：所有编码连成一行，体积再小约 20%
 
 import os  # 用于拼接"与本脚本同目录"的路径，避免受运行时所在目录影响
 import sys  # 用于读取命令行参数
@@ -28,6 +33,8 @@ MAX_SHORT_INDEX = 15  # 小写 i 后面是 1 位十六进制数字，最大索�
 MAX_COLOR_TABLE_SIZE = 256  # 颜色表最多保存 256 种颜色
 INITIAL_COLOR = (0, 0, 0)  # 颜色表的初始内容：纯黑（按 OKTI 规定）
 OUTPUT_FILE_NAME = "output.okti"  # 作业固定要求写死的输出文件名（不要在代码里从用户处读取）
+COMPACT_OUTPUT_FILE_NAME = "output_compact.okti"  # A+ 格式（省略换行）的输出文件名
+COMPACT_FLAG = "--compact"  # 命令行开关：加上就输出无换行格式
 
 
 def skip_whitespace_and_comments(data, index):
@@ -194,10 +201,13 @@ def run_token(copies):
     return LONG_RUN_CHAR + ("%02x" % copies)  # 16~255 次必须用 2 位十六进制数字表示
 
 
-def encode_pixels(pixels):
+def encode_pixels(pixels, index_before_difference=True):
     """把像素序列编码成 OKTI 的编码片段列表。
 
     参数 pixels：像素列表，每个像素是 (红, 绿, 蓝)。
+    参数 index_before_difference：颜色表索引（i/I）是否优先于差值（d）。
+        True（默认）= 规定的优先级 r → i → d → p，文件更小；
+        False = 对照用的 r → d → i → p，仅供 experiment_priority.py 比较体积。
     返回：字符串列表，每个元素是一段编码（p、d、r、R、i 或 I 中的一种）。
     """
     tokens = []  # 用来按顺序存放每一段编码
@@ -224,10 +234,12 @@ def encode_pixels(pixels):
 
         # 第二步：决定这一种颜色用哪种写法描述一次（优先级 r/R 已在上面用掉，这里按 i/I、d、p）
         position = color_index(color_table, current)  # 看这个颜色是否已经在颜色表里
-        if position >= 0:  # 在表里：用索引写法最省（i 或 I）
+        if position >= 0 and index_before_difference:  # 在表里：用索引写法最省（i 或 I）
             tokens.append(index_token(position))  # 写出 i/I 编码
-        elif is_difference_allowed(previous, current):  # 不在表里，但三个差值都在 -8~+7 之间
+        elif is_difference_allowed(previous, current):  # 三个差值都在 -8~+7 之间，可以用 d
             tokens.append(difference_token(red_difference, green_difference, blue_difference))  # 用 d 编码
+        elif position >= 0:  # 对照实验：d 已经试过，这里补上 i/I 的机会
+            tokens.append(index_token(position))  # 写出 i/I 编码
         else:  # 既不在表里，差值也太大，只能写完整 RGB
             tokens.append(full_pixel_token(red, green, blue))  # 用 p 编码
 
@@ -252,44 +264,60 @@ def encode_pixels(pixels):
     return tokens  # 返回编码结果
 
 
-def save_okti(image, path):
-    """把图片数据按 OKTI 格式写入文件（第 1 行 okti，第 2 行 宽 高，之后每个编码占一行）。
+def save_okti(image, path, compact=False):
+    """把图片数据按 OKTI 格式写入文件（第 1 行 okti，第 2 行 宽 高，之后是编码）。
 
     参数 image：read_ppm 返回的图片字典。
     参数 path：要写入的文件路径。
+    参数 compact：False（默认）每段编码占一行（基础格式）；
+                  True 省略所有换行，把编码连成一行（A+ 要求的写法）。
+                  每段编码的长度由首字符决定，所以无换行也能被解码器切开。
     返回：None（这个函数只负责写文件，没有返回值）。
     """
-    with open(path, "w", encoding="ascii", newline="\n") as okti_file:  # newline="\n" 关掉 Windows 的行尾自动转换，保证换行只写一个 0A
+    tokens = encode_pixels(image["pixels"])  # 先算出全部编码，两种写法共用
+
+    with open(path, "w", encoding="ascii", newline="\n") as okti_file:  # newline="\n" 关掉 Windows 的行尾自动转换
         okti_file.write("okti" + "\n")  # 第 1 行固定写 okti，表示这是 OKTI 文件
-        okti_file.write(str(image["width"]) + " " + str(image["height"]) + "\n")  # 第 2 行写宽度和高度，中间用空格隔开
-        for token in encode_pixels(image["pixels"]):  # 逐个取出编码片段
-            okti_file.write(token + "\n")  # 每段编码各占一行
+        okti_file.write(str(image["width"]) + " " + str(image["height"]) + "\n")  # 第 2 行写宽度和高度
+        if compact:  # A+ 格式：一行写完，省掉每个编码后面那个 \n
+            okti_file.write("".join(tokens) + "\n")  # 末尾仍留一个换行，方便用文本编辑器打开
+        else:  # 基础格式：一段编码一行
+            for token in tokens:
+                okti_file.write(token + "\n")
 
 
 def main():
     """主程序：确定输入输出文件名，把 PPM 读进来，再写成 OKTI 文件。
 
-    参数：无（图片文件名来自命令行参数或用户输入）。
+    参数：无（图片文件名来自命令行参数或用户输入；--compact 为可选开关）。
     返回：None。
     """
-    if len(sys.argv) == 2:  # 命令行恰好给了 1 个参数
-        input_path = sys.argv[1]  # 就用它当要打开的图片文件名
-    elif len(sys.argv) == 1:  # 没有给任何命令行参数
-        input_path = input("请输入要编码的图片文件名：")  # 用 input 函数问用户要文件名
-    else:  # 给了 2 个或更多参数
-        print("错误：命令行参数太多，最多只能给一个图片文件名。")
-        sys.exit(1)  # 结束程序，并用非零状态码表示是异常结束
+    arguments = [item for item in sys.argv[1:]]  # 命令行参数列表
+    compact = COMPACT_FLAG in arguments  # 看有没有 --compact
+    if compact:  # 把开关本身从"文件名列表"里摘出去
+        arguments.remove(COMPACT_FLAG)
 
-    output_path = os.path.join(  # 输出固定写到"本脚本所在目录"下的 output.okti
+    if len(arguments) == 1:  # 恰好给了 1 个文件名
+        input_path = arguments[0]
+    elif len(arguments) == 0:  # 没给文件名
+        input_path = input("请输入要编码的图片文件名：")  # 用 input 问用户要
+    else:  # 给了 2 个或更多文件名
+        print("错误：命令行参数太多，最多只能给一个图片文件名（--compact 是可选开关）。")
+        sys.exit(1)  # 结束程序，并用非零状态码表示异常结束
+
+    output_name = COMPACT_OUTPUT_FILE_NAME if compact else OUTPUT_FILE_NAME  # 两种格式分别写不同文件
+    output_path = os.path.join(  # 输出写到"本脚本所在目录"下
         os.path.dirname(os.path.abspath(__file__)),  # 本脚本所在目录
-        OUTPUT_FILE_NAME)  # 固定的输出文件名
+        output_name)  # 固定的输出文件名
 
-    print("正在读取：" + os.path.abspath(input_path))  # 提示用户正在读哪个文件，方便排查问题
+    print("正在读取：" + os.path.abspath(input_path))  # 提示正在读哪个文件，方便排查
     image = read_ppm(input_path)  # 读取并解析 PPM 图片
-    print("图片尺寸：" + str(image["width"]) + " x " + str(image["height"]))  # 打印尺寸，便于确认读对了
+    print("图片尺寸：" + str(image["width"]) + " x " + str(image["height"]))  # 打印尺寸，确认读对了
+    print("输出格式：" + ("无换行（A+，--compact）" if compact else "每段编码一行（基础格式）"))
 
-    save_okti(image, output_path)  # 把图片数据编码后写入 OKTI 文件
-    print("已写入：" + output_path)  # 提示用户写到了哪里
+    save_okti(image, output_path, compact=compact)  # 编码并写入
+    print("已写入：" + output_path)  # 提示写到了哪里
 
 
-main()  # 程序入口：直接调用 main 函数开始运行
+if __name__ == "__main__":  # 只有直接运行本文件时才执行，被 import 时不会自动跑
+    main()  # 程序入口：调用 main 函数开始运行

@@ -1,9 +1,33 @@
 # lab-2026
 
-2026 实验室招新前期考核 · 任务一：开发环境配置
+2026 实验室招新前期考核 · 四个任务的记录与交付物
 
 作者：Hou-cg
-日期：2026-10-08
+初版日期：2026-10-08（任务一）
+最近更新：2026-12-10（补任务索引、自查修订，见 [改进记录.md](改进记录.md)）
+
+---
+
+## 任务索引
+
+本仓库是四个任务的合集，从下面这张表进来最省时间：
+
+| 任务 | 目录 | 内容 | 怎么跑 | 结果 |
+|---|---|---|---|---|
+| 任务一 · 环境配置 | 根目录 | 本篇 README | — | PyTorch 2.14.1+cu130，`torch.cuda.is_available()` = `True` |
+| 任务二 · 图像压缩 | [task2](task2/) | OKTI 编码器 / 解码器（含 A+ 无换行格式） | `python encoder.py 图片.ppm [--compact]`，再 `python decoder.py output.okti` | 往返测试 8/8、非法输入 10/10 通过；无换行格式再省 **20.3%**（[报告](task2/任务二报告.md)） |
+| 任务三 · MNIST | [task3](task3/) | 手搭全连接 + 卷积网络，四组对比实验 | `python train_mnist.py` / `experiment_mnist.py` / `cnn_experiment.py` | 全连接 97.76%，**卷积 99.10%**（[报告](task3/task3_report.md)） |
+| 任务四 · 文献库工具 | [task4](task4/) | Flask + jieba + TF-IDF | 双击 `启动文献库.bat`，或 `python app.py` | 多文件导入、关键词 / 核心句、可搜索 HTML 报告（[报告](task4/任务四报告.md)） |
+
+**不需要 PyTorch 就能验证的部分**（只用 Python 标准库，约 10 秒）：
+
+```bash
+cd task2
+python test_roundtrip.py          # 编码 → 解码 → 逐像素比对，含 10 种非法输入
+python experiment_priority.py     # 优先级 r→i→d→p 与 r→d→i→p 的体积对比
+```
+
+其他文档：[面谈问答速记.md](面谈问答速记.md)（面试自查清单）、[改进记录.md](改进记录.md)（2026-12-10 的修改清单与验证结果）。
 
 ---
 

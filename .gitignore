@@ -218,3 +218,16 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
+# ==== 本项目运行时产生的文件（不提交）====
+# 任务二：编码器按作业要求固定写 output.okti，解码器写 *_decoded.ppm
+task2/output.okti
+task2/output_compact.okti
+task2/output_decoded.ppm
+task2/output_compact_decoded.ppm
+task2/_test_tmp/
+# 任务三：MNIST 数据集首次运行自动下载
+task3/data/
+# 任务四：文献库数据与索引在运行时生成（report.html 是交付快照，仍然提交）
+task4/library/
+task4/index.json

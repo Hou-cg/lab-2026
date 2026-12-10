@@ -1,10 +1,14 @@
 # decoder.py
 # 姓名：侯程罡    学号：202600192
 # 程序简介：把 OKTI 文本格式的图片解码回像素，并输出成 PPM（P6 二进制）文件。
+#           同时支持两种 OKTI 写法：
+#             ① 基础格式：每段编码占一行；
+#             ② A+ 格式：所有编码连成一行（无换行），靠首字符判断长度来切开。
 #           输出文件名 = 原文件名（去掉扩展名）+ "_decoded.ppm"。
-#           遇到非法文件时会打印一条说明信息，然后结束程序（共处理 4 类错误）。
+#           遇到非法文件时会打印一条说明信息，然后结束程序（共处理 7 类错误）。
 
 import os  # 用于取出文件名、拼接路径
+import re  # 用于检查编码里的字符是不是十六进制数字
 import sys  # 用于读取命令行参数
 
 # ===== 常量（永不改变的值，放成常量可以避免"魔术数字"）=====
@@ -31,6 +35,16 @@ LEGAL_TOKEN_TYPES = (  # 所有合法的像素类型标记（用于检查非法�
     SHORT_INDEX_CHAR,  # i
     LONG_INDEX_CHAR,  # I
 )
+# 每种标记后面应该跟几位十六进制数字（用于检查编码格式是否合法）
+TOKEN_HEX_DIGITS = {
+    FULL_PIXEL_CHAR: 6,  # p + 6 位
+    DIFFERENCE_CHAR: 3,  # d + 3 位
+    SHORT_RUN_CHAR: 1,  # r + 1 位
+    LONG_RUN_CHAR: 2,  # R + 2 位
+    SHORT_INDEX_CHAR: 1,  # i + 1 位
+    LONG_INDEX_CHAR: 2,  # I + 2 位
+}
+HEX_DIGIT_PATTERN = re.compile(r"[0-9a-fA-F]+\Z")  # 整串都必须是十六进制数字
 
 
 def fail(message):
@@ -54,6 +68,101 @@ def check_token_type(line, token):
     if kind not in LEGAL_TOKEN_TYPES:  # 不在 p/d/r/R/i/I 这六种之内
         fail("错误：第 " + str(line) + " 行出现了非法的像素类型 "
              + repr(kind) + "，该行内容是：" + repr(token))  # 报出类型、行号和这一行的内容
+
+
+def check_token_format(line_number, token):
+    """检查编码的位数和十六进制数字是否合法（错误处理 5：编码格式非法）。
+
+    参数 line_number：行号（从 1 开始数），用于在错误信息里定位。
+    参数 token：这一行去掉两端空白后的编码字符串。
+    返回：None（检查通过时什么都不返回）。
+    """
+    kind = token[0]  # 首字符已经由 check_token_type 检查过
+    expected = TOKEN_HEX_DIGITS[kind]  # 这种标记应该跟几位十六进制数字
+    digits = token[1:]  # 标记后面的部分
+    if len(digits) != expected:  # 位数不对（例如把 pff0000 写成 pff）
+        fail("错误：第 " + str(line_number) + " 行的编码 " + repr(token)
+             + " 位数不对，类型 " + repr(kind) + " 后面应该跟 "
+             + str(expected) + " 位十六进制数字，实际是 " + str(len(digits)) + " 位。")
+    if not HEX_DIGIT_PATTERN.match(digits):  # 混进了 g、z、空格等非十六进制字符
+        fail("错误：第 " + str(line_number) + " 行的编码 " + repr(token)
+             + " 含有非十六进制字符。")
+
+
+def is_well_formed(token):
+    """判断一段字符串是不是"格式正确"的编码（只看类型和位数，不看语义是否成立）。
+
+    参数 token：待检查的字符串。
+    返回：True / False。
+    """
+    if not token or token[0] not in TOKEN_HEX_DIGITS:  # 空串，或首字符不是六种类型之一
+        return False
+    if len(token) - 1 != TOKEN_HEX_DIGITS[token[0]]:  # 位数不对（例如 p 后面不是 6 位）
+        return False
+    return bool(HEX_DIGIT_PATTERN.match(token[1:]))  # 后面必须全是十六进制数字
+
+
+def split_compact_tokens(text):
+    """把"没有换行"的连续编码切成 token 列表（A+ 格式）。
+
+    每段编码的长度由首字符唯一决定（p=7、d=4、r/i=2、R/I=3 个字符），
+    所以不需要分隔符也能切开。切不动时返回 None。
+
+    参数 text：头部之后的全部内容；其中的空白字符会被忽略。
+    返回：token 列表，或者 None（说明不是合法的无换行文件）。
+    """
+    characters = "".join(text.split())  # 去掉所有空白（换行、空格、制表符）
+    if not characters:
+        return None
+
+    tokens = []  # 切出来的编码
+    position = 0  # 当前切到第几个字符
+    while position < len(characters):
+        kind = characters[position]  # 这一段的首字符
+        if kind not in TOKEN_HEX_DIGITS:  # 遇到不认识的类型字符
+            return None
+        length = 1 + TOKEN_HEX_DIGITS[kind]  # 这一段一共多少字符
+        token = characters[position:position + length]  # 切下这一段
+        if not is_well_formed(token):  # 长度不够或混进非十六进制字符
+            return None
+        tokens.append(token)
+        position = position + length  # 移到下一段
+    return tokens
+
+
+def detect_compact_tokens(body_lines):
+    """判断头部之后的内容是不是无换行格式；是就返回 token 列表，不是返回 None。
+
+    判断依据：如果按行切开的每一段都"格式正确"，说明是基础格式；
+    否则尝试按长度切开，能切开就认定是无换行格式。
+    这样"某一行里挤了两个编码"这种畸形文件也能被正确切开，而不是直接报错。
+
+    参数 body_lines：头部之后的所有行。
+    返回：token 列表（无换行格式）或 None（按基础格式处理）。
+    """
+    per_line = [line.strip() for line in body_lines if line.strip()]
+    if per_line and all(is_well_formed(token) for token in per_line):
+        return None  # 每行都是一个合法编码 —— 基础格式
+    return split_compact_tokens("".join(body_lines))
+
+
+def consume_token(token, pixels, color_table, previous):
+    """解码一段编码，把像素追加进结果，并维护颜色表和"上一个像素"。
+
+    参数 token：一段编码。
+    参数 pixels：像素列表，解出的像素直接追加进来。
+    参数 color_table：颜色表（会被就地修改）。
+    参数 previous：上一个像素。
+    返回：这段编码解出的颜色（它将成为下一段的"上一个像素"）。
+    """
+    color, copies = decode_token(token, previous, color_table)  # 解出颜色和这段代表几个像素
+    for _ in range(copies):  # 这段编码代表 copies 个颜色相同的像素
+        pixels.append(color)
+    if color not in color_table:  # 新颜色要插到颜色表最前面
+        if len(color_table) >= MAX_COLOR_TABLE_SIZE:  # 再插就会超过 256 项
+            color_table.pop()  # 先丢掉最后一项（最久没出现的颜色）
+        color_table.insert(0, color)  # 插到表头
+    return color  # 成为下一段的"上一个像素"
 
 
 def read_okti_header(lines, start_index):
@@ -91,8 +200,15 @@ def read_okti_pixels(path):
     try:  # 打开文件也可能因为其他原因失败（例如没有读取权限）
         with open(path, "r", encoding="ascii") as okti_file:  # OKTI 是纯文本文件，用文本方式读
             lines = [line.rstrip("\n") for line in okti_file]  # 逐行读入并去掉行尾换行
+    except UnicodeDecodeError:  # 文件里混进了中文标点等非 ASCII 字符
+        fail("错误：文件 " + repr(path) + " 含有非 ASCII 字符，"
+             "OKTI 编码只允许 0-9、a-f 和 p/d/r/R/i/I 这些字符。")
     except OSError:  # 文件存在却打不开
         fail("错误：文件 " + repr(path) + " 存在，但无法打开读取。")  # 同样报出文件名
+
+    if len(lines) < 3:  # 至少要 3 行：okti、宽 高、一段像素编码（错误处理 2）
+        fail("错误：文件 " + repr(path) + " 内容不完整（为空或缺少头部），"
+             "至少需要 3 行：第一行 okti、第二行 宽 高、之后是像素编码。")
 
     image, next_line = read_okti_header(lines, 0)  # 先读头部两行
     pixels = []  # 用来按顺序存放解出来的像素
@@ -100,20 +216,26 @@ def read_okti_pixels(path):
     previous = INITIAL_COLOR  # "上一个像素"，按 OKTI 规定初始为纯黑
     wanted = image["width"] * image["height"]  # 一共需要多少个像素
 
-    line_number = next_line  # 从编码第一行开始逐行处理
-    while line_number < len(lines) and len(pixels) < wanted:  # 解够宽 × 高 个像素就停
-        token = lines[line_number].strip()  # 取出这一行的编码（去掉两端空白）
-        if token:  # 跳过空行（允许文件里有空行）
-            check_token_type(line_number + 1, token)  # 先检查像素类型是否合法（错误处理 4），行号从 1 开始数
-            color, copies = decode_token(token, previous, color_table)  # 解出颜色和这段代表几个像素
-            for _ in range(copies):  # 把这段编码代表的像素逐个补进结果
-                pixels.append(color)  # 重复的像素颜色相同，所以循环追加同一个颜色
-            if color not in color_table:  # 新颜色要插到颜色表最前面
-                if len(color_table) >= MAX_COLOR_TABLE_SIZE:  # 再插就会超过 256 项
-                    color_table.pop()  # 先丢掉最后一项（最久没出现的颜色）
-                color_table.insert(0, color)  # 插到表头
-            previous = color  # 当前像素成为下一个像素的"上一个像素"
-        line_number = line_number + 1  # 处理下一行
+    body_lines = lines[next_line:]  # 头部之后的内容
+    compact_tokens = detect_compact_tokens(body_lines)  # 先判断是不是 A+ 的无换行格式
+
+    if compact_tokens is not None:  # 无换行格式：已经切成 token 列表，逐段解码
+        for token in compact_tokens:
+            previous = consume_token(token, pixels, color_table, previous)
+    else:  # 基础格式：一行一段，出错时能报出具体行号
+        line_number = next_line  # 从编码第一行开始
+        while line_number < len(lines):
+            token = lines[line_number].strip()  # 取出这一行的编码（去掉两端空白）
+            if token:  # 跳过空行（允许文件里有空行）
+                check_token_type(line_number + 1, token)  # 错误处理 4：类型是否合法
+                check_token_format(line_number + 1, token)  # 错误处理 5：位数与十六进制字符
+                previous = consume_token(token, pixels, color_table, previous)
+            line_number = line_number + 1  # 处理下一行
+
+    # 解码结束前必须核对像素总数：编码有缺漏时不能静默输出一张缺像素的图。
+    if len(pixels) != wanted:  # 宽 × 高 应该正好等于解出的像素个数
+        fail("错误：像素数量与文件头部不一致，宽 × 高 = " + str(wanted)
+             + "，实际解出 " + str(len(pixels)) + " 个像素。")
 
     image["pixels"] = pixels  # 把解出来的像素存进结果
     return image  # 返回图片数据
@@ -142,6 +264,11 @@ def decode_token(token, previous, color_table):
         red = previous[0] + red_difference  # 上一个像素的红加差值
         green = previous[1] + green_difference  # 绿同理
         blue = previous[2] + blue_difference  # 蓝同理
+        for channel in (red, green, blue):  # 差值可能把某个通道推出 0~255
+            if channel < 0 or channel > MAX_COLOR_VALUE:
+                fail("错误：差值编码 " + repr(token) + " 还原出的颜色 ("
+                     + str(red) + ", " + str(green) + ", " + str(blue)
+                     + ") 超出 0~255 范围。")
         return (red, green, blue), 1  # 表示 1 个像素
 
     if kind == SHORT_RUN_CHAR or kind == LONG_RUN_CHAR:  # run：r/R 表示再复制 N 个上一个像素
@@ -150,6 +277,9 @@ def decode_token(token, previous, color_table):
 
     if kind == SHORT_INDEX_CHAR or kind == LONG_INDEX_CHAR:  # 颜色表索引：i/I + 下标
         position = int(token[1:], 16)  # 下标是十六进制的
+        if position >= len(color_table):  # 引用了颜色表里还不存在的项
+            fail("错误：编码 " + repr(token) + " 引用了颜色表第 " + str(position)
+                 + " 项，但当前颜色表只有 " + str(len(color_table)) + " 项。")
         return color_table[position], 1  # 从颜色表里取出对应颜色，表示 1 个像素
 
     raise ValueError("无法识别的编码：" + token)  # 合法文件里不该走到这里
@@ -214,4 +344,5 @@ def main():
     print("已写入：" + output_path)  # 提示输出位置
 
 
-main()  # 程序入口：调用 main 函数开始运行
+if __name__ == "__main__":  # 只有直接运行本文件时才执行，被 import 时不会自动跑
+    main()  # 程序入口：调用 main 函数开始运行
